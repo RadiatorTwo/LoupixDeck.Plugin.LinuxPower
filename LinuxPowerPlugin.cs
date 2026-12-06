@@ -29,8 +29,19 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         Version = new Version(1, 0, 0),
         SdkVersion = SdkInfo.Version,
         Author = "RadiatorTwo",
-        Description = Summary
+        Description = Summary,
+        Icon = LoadIcon()
     };
+
+    private static byte[]? LoadIcon()
+    {
+        using Stream? stream = typeof(LinuxPowerPlugin).Assembly.GetManifestResourceStream("LoupixDeck.Plugin.LinuxPower.icon.png");
+        if (stream == null)
+            return null;
+        using MemoryStream buffer = new();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
+    }
 
     public override void Initialize(IPluginHost host)
     {
