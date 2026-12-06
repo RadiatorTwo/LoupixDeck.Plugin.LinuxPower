@@ -19,6 +19,10 @@
     <PackageReference Include="LoupixDeck.PluginSdk" Version="1.39.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+
+    <!-- The plugin talks to logind, power-profiles-daemon, UPower and the desktop portal over
+         D-Bus. Same library and version as the other Linux plugins in this workspace. -->
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.95.1" />
   </ItemGroup>
 
   <ItemGroup>

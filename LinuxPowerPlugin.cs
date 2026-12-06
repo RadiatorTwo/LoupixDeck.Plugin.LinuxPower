@@ -1,15 +1,24 @@
-using System.Diagnostics;
 using LoupixDeck.PluginSdk;
 
 namespace LoupixDeck.Plugin.LinuxPower;
 
+/// <summary>
+/// Power controls for a Linux desktop, through the system services' own D-Bus APIs: logind,
+/// power-profiles-daemon, UPower and the desktop's idle inhibitor. No command-line tool is needed.
+/// </summary>
 public sealed class LinuxPowerPlugin : LoupixPlugin
 {
     private const string Group = "Linux Power";
+    private const string ProfileCommand = "LinuxPower.Profile";
+    private const string KeepAwakeCommand = "LinuxPower.KeepAwake";
 
-    private readonly PowerClient _power = new();
-    private readonly Lock _awakeLock = new();
-    private Process? _awake;
+    private Bus? _system;
+    private Bus? _session;
+    private Logind? _logind;
+    private PowerProfiles? _profiles;
+    private Battery? _battery;
+    private Backlight? _backlight;
+    private KeepAwake? _keepAwake;
     private IPluginHost? _host;
 
     public override PluginMetadata Metadata { get; } = new()
@@ -22,156 +31,136 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         Description = "Suspend, reboot, power off, power profiles, keep-awake, battery and display brightness."
     };
 
-    public override void Initialize(IPluginHost host) => _host = host;
-
-    public override IEnumerable<IPluginCommand> GetCommands() =>
-    [
-        new ActionCommand("LinuxPower.Suspend", "Suspend", _power.Suspend),
-        new ActionCommand("LinuxPower.Reboot", "Reboot", _power.Reboot),
-        new ActionCommand("LinuxPower.PowerOff", "Power off", _power.PowerOff),
-        new KeepAwakeCommand(this),
-        new ActionCommand("LinuxPower.ProfilePowerSaver", "Power saver", () => _power.SetProfile("power-saver")),
-        new ActionCommand("LinuxPower.ProfileBalanced", "Balanced", () => _power.SetProfile("balanced")),
-        new ActionCommand("LinuxPower.ProfilePerformance", "Performance", () => _power.SetProfile("performance")),
-        new ProfileDisplay(_power),
-        new BatteryDisplay(),
-        new BrightnessDial(),
-    ];
-
-    public override void Shutdown() => ReleaseAwake();
-
-    private bool IsAwake
+    public override void Initialize(IPluginHost host)
     {
-        get
-        {
-            lock (_awakeLock)
-                return _awake is { HasExited: false };
-        }
+        _host = host;
+        _system = Bus.System();
+        _session = Bus.Session();
+        _logind = new Logind(_system);
+        _profiles = new PowerProfiles(_system);
+        _battery = new Battery(_system);
+        _backlight = new Backlight(_logind);
+        _keepAwake = new KeepAwake(_logind, _session, host.Logger);
+        _profiles.Changed += () => host.RequestButtonRefresh(ProfileCommand);
     }
 
-    private void ToggleAwake()
+    public override IEnumerable<IPluginCommand> GetCommands()
     {
-        lock (_awakeLock)
-        {
-            if (_awake is { HasExited: false })
-            {
-                ReleaseAwake();
-                return;
-            }
-            _awake?.Dispose();
-            _awake = PowerClient.KeepAwake();
-            if (_awake == null)
-                _host?.Logger.Warn("Keep awake needs systemd-inhibit, which was not found.");
-        }
+        Logind logind = _logind!;
+        PowerProfiles profiles = _profiles!;
+        return
+        [
+            new ActionCommand("LinuxPower.Suspend", "Suspend", logind.SuspendAsync),
+            new ActionCommand("LinuxPower.Reboot", "Reboot", logind.RebootAsync),
+            new ActionCommand("LinuxPower.PowerOff", "Power off", logind.PowerOffAsync),
+            new KeepAwakeToggle(_keepAwake!),
+            new ActionCommand("LinuxPower.ProfilePowerSaver", "Power saver", () => profiles.SetAsync(PowerProfiles.PowerSaver)),
+            new ActionCommand("LinuxPower.ProfileBalanced", "Balanced", () => profiles.SetAsync(PowerProfiles.Balanced)),
+            new ActionCommand("LinuxPower.ProfilePerformance", "Performance", () => profiles.SetAsync(PowerProfiles.Performance)),
+            new ProfileDisplay(profiles),
+            new BatteryDisplay(_battery!),
+            new BrightnessDial(_backlight!),
+        ];
     }
 
-    private void ReleaseAwake()
+    public override void Shutdown()
     {
-        lock (_awakeLock)
-        {
-            if (_awake == null)
-                return;
-            try
-            {
-                if (!_awake.HasExited)
-                    _awake.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // The inhibitor already exited.
-            }
-            _awake.Dispose();
-            _awake = null;
-        }
+        _keepAwake?.Dispose();
+        _session?.Dispose();
+        _system?.Dispose();
     }
 
     private static CommandDescriptor Describe(string name, string label) =>
         new() { CommandName = name, DisplayName = label, Group = Group };
 
-    private static async Task Guard(CommandContext ctx, string name, Func<Task<bool>> run)
+    /// <summary>Runs an action and logs why it failed. Execute must never throw into the host.</summary>
+    private static async Task Guard(CommandContext ctx, string name, Func<Task> run)
     {
         try
         {
-            if (!await run())
-                ctx.Host.Logger.Warn($"{name} failed or its tool was not found.");
+            await run().ConfigureAwait(false);
+        }
+        catch (ProfileNotOfferedException ex)
+        {
+            ctx.Host.Logger.Warn($"{name}: {ex.Message}");
         }
         catch (Exception ex)
         {
-            ctx.Host.Logger.Error($"{name} failed", ex);
+            ctx.Host.Logger.Warn($"{name} failed: {KeepAwake.Describe(ex)}");
         }
     }
 
-    private sealed class ActionCommand(string name, string label, Func<Task<bool>> run) : IPluginCommand
+    private sealed class ActionCommand(string name, string label, Func<Task> run) : IPluginCommand
     {
         public CommandDescriptor Descriptor { get; } = Describe(name, label);
         public ButtonTargets SupportedTargets => ButtonTargets.All;
         public Task Execute(CommandContext ctx) => Guard(ctx, name, run);
     }
 
-    private sealed class KeepAwakeCommand(LinuxPowerPlugin plugin) : IDisplayCommand
+    private sealed class KeepAwakeToggle(KeepAwake keepAwake) : IDisplayCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.KeepAwake", "Keep awake");
+        public CommandDescriptor Descriptor { get; } = Describe(KeepAwakeCommand, "Keep awake");
         public ButtonTargets SupportedTargets => ButtonTargets.All;
-        public TimeSpan UpdateInterval => TimeSpan.FromSeconds(2);
+        public TimeSpan UpdateInterval => TimeSpan.FromSeconds(5);
 
-        public Task Execute(CommandContext ctx)
+        public async Task Execute(CommandContext ctx)
         {
-            try
-            {
-                plugin.ToggleAwake();
-                ctx.Host.RequestButtonRefresh(Descriptor.CommandName);
-            }
-            catch (Exception ex)
-            {
-                ctx.Host.Logger.Error("Keep awake failed", ex);
-            }
-            return Task.CompletedTask;
+            await Guard(ctx, KeepAwakeCommand, keepAwake.ToggleAsync).ConfigureAwait(false);
+            ctx.Host.RequestButtonRefresh(KeepAwakeCommand);
         }
 
-        public string GetText(CommandContext ctx) => ctx.Host.Tr(plugin.IsAwake ? "On" : "Off");
+        public string GetText(CommandContext ctx) => ctx.Host.Tr(keepAwake.IsActive ? "On" : "Off");
     }
 
-    private sealed class ProfileDisplay(PowerClient power) : IDisplayCommand
+    private sealed class ProfileDisplay(PowerProfiles profiles) : IDisplayCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.Profile", "Power profile");
+        public CommandDescriptor Descriptor { get; } = Describe(ProfileCommand, "Power profile");
         public ButtonTargets SupportedTargets => ButtonTargets.TouchButton;
         public TimeSpan UpdateInterval => TimeSpan.FromSeconds(5);
         public Task Execute(CommandContext ctx) => Task.CompletedTask;
-        public string GetText(CommandContext ctx) => power.Profile();
+
+        public string GetText(CommandContext ctx) => profiles.Active switch
+        {
+            PowerProfiles.PowerSaver => ctx.Host.Tr("Power saver"),
+            PowerProfiles.Balanced => ctx.Host.Tr("Balanced"),
+            PowerProfiles.Performance => ctx.Host.Tr("Performance"),
+            string other => other,
+        };
     }
 
-    private sealed class BatteryDisplay : IDisplayCommand
+    private sealed class BatteryDisplay(Battery battery) : IDisplayCommand
     {
         public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.Battery", "Battery");
         public ButtonTargets SupportedTargets => ButtonTargets.TouchButton;
         public TimeSpan UpdateInterval => TimeSpan.FromSeconds(10);
         public Task Execute(CommandContext ctx) => Task.CompletedTask;
 
-        public string GetText(CommandContext ctx)
-        {
-            int? percent = PowerClient.BatteryPercent();
-            return percent == null ? "" : percent + "%";
-        }
+        public string GetText(CommandContext ctx) => battery.Percent is int percent ? percent + "%" : "";
     }
 
-    private sealed class BrightnessDial : IAdjustmentCommand
+    private sealed class BrightnessDial(Backlight backlight) : IAdjustmentCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.Brightness", "Display brightness");
+        private const string Name = "LinuxPower.Brightness";
+        private const int ResetPercent = 50;
+
+        public CommandDescriptor Descriptor { get; } = Describe(Name, "Display brightness");
         public ButtonTargets SupportedTargets => ButtonTargets.RotaryEncoder;
 
         public Task ApplyAdjustment(CommandContext ctx, int ticks) =>
-            Guard(ctx, Descriptor.CommandName, () => PowerClient.SetBrightness(PowerClient.Step(PowerClient.BrightnessPercent() ?? 0, ticks)));
+            Set(ctx, Backlight.Step(Backlight.Percent() ?? ResetPercent, ticks));
 
-        public Task ApplyReset(CommandContext ctx) =>
-            Guard(ctx, Descriptor.CommandName, () => PowerClient.SetBrightness(50));
+        public Task ApplyReset(CommandContext ctx) => Set(ctx, ResetPercent);
 
         // Off a dial there is no direction, so act as the press does.
         public Task Execute(CommandContext ctx) => ApplyReset(ctx);
 
-        public AdjustmentValue? GetValue(CommandContext ctx)
+        public AdjustmentValue? GetValue(CommandContext ctx) =>
+            Backlight.Percent() is int percent ? new AdjustmentValue(percent / 100.0, percent + "%") : null;
+
+        private Task Set(CommandContext ctx, int percent) => Guard(ctx, Name, async () =>
         {
-            int? percent = PowerClient.BrightnessPercent();
-            return percent == null ? null : new AdjustmentValue(percent.Value / 100.0, percent + "%");
-        }
+            if (!await backlight.SetPercentAsync(percent).ConfigureAwait(false))
+                ctx.Host.Logger.Warn($"{Name}: this machine has no display backlight.");
+        });
     }
 }
