@@ -8,7 +8,7 @@ Based on the Linux power plugin from RadiatorTwo/LoupixDeck#745 by @ascendedent,
 
 | Command | Tool |
 |---|---|
-| Suspend, Reboot, Power off | `loginctl` |
+| Suspend, Reboot, Power off | `systemctl` |
 | Power saver, Balanced, Performance, Power profile (display) | `powerprofilesctl` |
 | Keep awake (toggle, shows On/Off) | `systemd-inhibit` |
 | Battery (display) | `/sys/class/power_supply`, system-scope battery only |

@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace LoupixDeck.Plugin.LinuxPower;
 
 /// <summary>
-/// Reads and changes Linux power state through loginctl, powerprofilesctl, systemd-inhibit,
+/// Reads and changes Linux power state through systemctl, powerprofilesctl, systemd-inhibit,
 /// brightnessctl and sysfs. A missing tool or a machine without a battery or backlight gives an
 /// empty answer instead of an error.
 /// </summary>
@@ -18,9 +18,9 @@ internal sealed class PowerClient
     private DateTime _profileReadAt = DateTime.MinValue;
     private bool _profileRefreshing;
 
-    public Task<bool> Suspend() => Run("loginctl", "suspend");
-    public Task<bool> Reboot() => Run("loginctl", "reboot");
-    public Task<bool> PowerOff() => Run("loginctl", "poweroff");
+    public Task<bool> Suspend() => Run("systemctl", "suspend");
+    public Task<bool> Reboot() => Run("systemctl", "reboot");
+    public Task<bool> PowerOff() => Run("systemctl", "poweroff");
 
     public async Task<bool> SetProfile(string profile)
     {
