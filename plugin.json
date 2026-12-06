@@ -1,0 +1,12 @@
+{
+  "id": "linuxpower",
+  "name": "Linux Power",
+  "version": "1.0.0",
+  "sdkVersion": "1.39",
+  "entryAssembly": "LoupixDeck.Plugin.LinuxPower.dll",
+  "platform": "Linux",
+  "author": "RadiatorTwo",
+  "description": "Suspend, reboot, power off, power profiles, keep-awake, battery and display brightness.",
+  "projectUrl": "https://github.com/RadiatorTwo/LoupixDeck.Plugin.LinuxPower",
+  "iconFile": ""
+}
