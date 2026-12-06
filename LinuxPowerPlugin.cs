@@ -11,6 +11,7 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
     private const string Group = "Linux Power";
     private const string ProfileCommand = "LinuxPower.Profile";
     private const string KeepAwakeCommand = "LinuxPower.KeepAwake";
+    private const string Summary = "Suspend, reboot, power off, power profiles, keep-awake, battery and display brightness.";
 
     private Bus? _system;
     private Bus? _session;
@@ -28,7 +29,7 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         Version = new Version(1, 0, 0),
         SdkVersion = SdkInfo.Version,
         Author = "RadiatorTwo",
-        Description = "Suspend, reboot, power off, power profiles, keep-awake, battery and display brightness."
+        Description = Summary
     };
 
     public override void Initialize(IPluginHost host)
@@ -50,18 +51,29 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         PowerProfiles profiles = _profiles!;
         return
         [
-            new ActionCommand("LinuxPower.Suspend", "Suspend", logind.SuspendAsync),
-            new ActionCommand("LinuxPower.Reboot", "Reboot", logind.RebootAsync),
-            new ActionCommand("LinuxPower.PowerOff", "Power off", logind.PowerOffAsync),
+            new ActionCommand("LinuxPower.Suspend", "Suspend", Icons.Suspend, logind.SuspendAsync),
+            new ActionCommand("LinuxPower.Reboot", "Reboot", Icons.Reboot, logind.RebootAsync),
+            new ActionCommand("LinuxPower.PowerOff", "Power off", Icons.PowerOff, logind.PowerOffAsync),
             new KeepAwakeToggle(_keepAwake!),
-            new ActionCommand("LinuxPower.ProfilePowerSaver", "Power saver", () => profiles.SetAsync(PowerProfiles.PowerSaver)),
-            new ActionCommand("LinuxPower.ProfileBalanced", "Balanced", () => profiles.SetAsync(PowerProfiles.Balanced)),
-            new ActionCommand("LinuxPower.ProfilePerformance", "Performance", () => profiles.SetAsync(PowerProfiles.Performance)),
+            new ActionCommand("LinuxPower.ProfilePowerSaver", "Power saver", Icons.PowerSaver, () => profiles.SetAsync(PowerProfiles.PowerSaver)),
+            new ActionCommand("LinuxPower.ProfileBalanced", "Balanced", Icons.Balanced, () => profiles.SetAsync(PowerProfiles.Balanced)),
+            new ActionCommand("LinuxPower.ProfilePerformance", "Performance", Icons.Performance, () => profiles.SetAsync(PowerProfiles.Performance)),
             new ProfileDisplay(profiles),
             new BatteryDisplay(_battery!),
             new BrightnessDial(_backlight!),
         ];
     }
+
+    public override IReadOnlyList<CommandGroupDescriptor> GetCommandGroups() =>
+    [
+        new CommandGroupDescriptor
+        {
+            Group = Group,
+            Icon = Icons.Group,
+            Description = Summary,
+            Section = CommandGroupSection.Plugins
+        }
+    ];
 
     public override void Shutdown()
     {
@@ -70,8 +82,8 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         _system?.Dispose();
     }
 
-    private static CommandDescriptor Describe(string name, string label) =>
-        new() { CommandName = name, DisplayName = label, Group = Group };
+    private static CommandDescriptor Describe(string name, string label, string icon) =>
+        new() { CommandName = name, DisplayName = label, Group = Group, Icon = icon };
 
     /// <summary>Runs an action and logs why it failed. Execute must never throw into the host.</summary>
     private static async Task Guard(CommandContext ctx, string name, Func<Task> run)
@@ -90,16 +102,16 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         }
     }
 
-    private sealed class ActionCommand(string name, string label, Func<Task> run) : IPluginCommand
+    private sealed class ActionCommand(string name, string label, string icon, Func<Task> run) : IPluginCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe(name, label);
+        public CommandDescriptor Descriptor { get; } = Describe(name, label, icon);
         public ButtonTargets SupportedTargets => ButtonTargets.All;
         public Task Execute(CommandContext ctx) => Guard(ctx, name, run);
     }
 
     private sealed class KeepAwakeToggle(KeepAwake keepAwake) : IDisplayCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe(KeepAwakeCommand, "Keep awake");
+        public CommandDescriptor Descriptor { get; } = Describe(KeepAwakeCommand, "Keep awake", Icons.KeepAwake);
         public ButtonTargets SupportedTargets => ButtonTargets.All;
         public TimeSpan UpdateInterval => TimeSpan.FromSeconds(5);
 
@@ -114,7 +126,7 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
 
     private sealed class ProfileDisplay(PowerProfiles profiles) : IDisplayCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe(ProfileCommand, "Power profile");
+        public CommandDescriptor Descriptor { get; } = Describe(ProfileCommand, "Power profile", Icons.Profile);
         public ButtonTargets SupportedTargets => ButtonTargets.TouchButton;
         public TimeSpan UpdateInterval => TimeSpan.FromSeconds(5);
         public Task Execute(CommandContext ctx) => Task.CompletedTask;
@@ -130,7 +142,7 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
 
     private sealed class BatteryDisplay(Battery battery) : IDisplayCommand
     {
-        public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.Battery", "Battery");
+        public CommandDescriptor Descriptor { get; } = Describe("LinuxPower.Battery", "Battery", Icons.Battery);
         public ButtonTargets SupportedTargets => ButtonTargets.TouchButton;
         public TimeSpan UpdateInterval => TimeSpan.FromSeconds(10);
         public Task Execute(CommandContext ctx) => Task.CompletedTask;
@@ -143,7 +155,7 @@ public sealed class LinuxPowerPlugin : LoupixPlugin
         private const string Name = "LinuxPower.Brightness";
         private const int ResetPercent = 50;
 
-        public CommandDescriptor Descriptor { get; } = Describe(Name, "Display brightness");
+        public CommandDescriptor Descriptor { get; } = Describe(Name, "Display brightness", Icons.Brightness);
         public ButtonTargets SupportedTargets => ButtonTargets.RotaryEncoder;
 
         public Task ApplyAdjustment(CommandContext ctx, int ticks) =>
